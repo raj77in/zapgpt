@@ -1980,7 +1980,10 @@ class LocalClient(BaseLLMClient):
     def _extract_remote_pricing(model):
         """Return OpenAI-compatible model pricing when a server exposes it."""
         model_data = model.model_dump() if hasattr(model, "model_dump") else {}
-        pricing_candidates = [getattr(model, "pricing", None), model_data.get("pricing")]
+        pricing_candidates = [
+            getattr(model, "pricing", None),
+            model_data.get("pricing"),
+        ]
         pricing_candidates.extend(
             value.get("pricing")
             for value in model_data.values()

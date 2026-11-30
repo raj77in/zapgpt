@@ -113,15 +113,20 @@ class TestQueryLLMAPI:
             def send_request(self, _prompt):
                 return "ok"
 
-        monkeypatch.setitem(query_llm.__globals__["provider_map"], "local", FakeLocalClient)
+        monkeypatch.setitem(
+            query_llm.__globals__["provider_map"], "local", FakeLocalClient
+        )
 
-        assert query_llm(
-            "Hello",
-            provider="local",
-            model="test-model",
-            api_key="local-secret",
-            url="localhost:8000",
-        ) == "ok"
+        assert (
+            query_llm(
+                "Hello",
+                provider="local",
+                model="test-model",
+                api_key="local-secret",
+                url="localhost:8000",
+            )
+            == "ok"
+        )
         assert captured["api_key"] == "local-secret"
         assert captured["url"] == "localhost:8000"
 
@@ -146,9 +151,7 @@ class TestLocalEndpointURLs:
     def test_extracts_remote_model_pricing(self):
         from zapgpt.main import LocalClient
 
-        model = SimpleNamespace(
-            pricing={"input": "0.000001", "output": "0.000002"}
-        )
+        model = SimpleNamespace(pricing={"input": "0.000001", "output": "0.000002"})
 
         assert LocalClient._extract_remote_pricing(model) == {
             "prompt_tokens": "0.000001",
@@ -183,7 +186,6 @@ class TestLocalEndpointURLs:
         )
 
         assert LocalClient._extract_remote_pricing(model) is None
-
 
 
 class TestFileProcessing:
