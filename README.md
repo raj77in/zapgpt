@@ -103,6 +103,7 @@ ZapGPT only requires the API key for the provider you're using. Set the appropri
 | Replicate | `REPLICATE_API_TOKEN` | [replicate.com](https://replicate.com/account/api-tokens) |
 | DeepInfra | `DEEPINFRA_API_TOKEN` | [deepinfra.com](https://deepinfra.com/dash/api_keys) |
 | GitHub | `GITHUB_KEY` | [github.com](https://github.com/settings/tokens) |
+| Local / Ollama | `OLLAMA_KEY` (optional) | Your local server |
 
 **Example:**
 
@@ -112,6 +113,23 @@ export OPENAI_API_KEY="your-openai-api-key-here"
 
 # For OpenRouter
 export OPENROUTER_KEY="your-openrouter-key-here"
+```
+
+For an authenticated OpenAI-compatible local server, provide a key with
+`OLLAMA_KEY` or override it for one command with `--api-key`:
+
+```bash
+zapgpt --provider local --url https://api.example.com/v1 --api-key "your-local-key" "Hello"
+```
+
+Local servers that do not require authentication continue to work without a key.
+Host-only URLs default to HTTP and get a `/v1` suffix; supplied `http://` or
+`https://` schemes and an existing `/v1` path are preserved.
+
+For example, list models from Unlid's OpenAI-compatible endpoint:
+
+```bash
+zapgpt -p local --url https://api.unlid.ai/v1 --api-key "KEY" -lm
 ```
 
 ## 🧠 Usage

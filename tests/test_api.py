@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from openai import AuthenticationError
@@ -98,6 +99,91 @@ class TestQueryLLMAPI:
                 max_tokens=100,
                 quiet=True,
             )
+
+    def test_query_llm_forwards_local_api_key_and_url(self, monkeypatch):
+        """Explicit credentials should support authenticated local endpoints."""
+        from zapgpt.main import query_llm
+
+        captured = {}
+
+        class FakeLocalClient:
+            def __init__(self, **kwargs):
+                captured.update(kwargs)
+
+            def send_request(self, _prompt):
+                return "ok"
+
+        monkeypatch.setitem(query_llm.__globals__["provider_map"], "local", FakeLocalClient)
+
+        assert query_llm(
+            "Hello",
+            provider="local",
+            model="test-model",
+            api_key="local-secret",
+            url="localhost:8000",
+        ) == "ok"
+        assert captured["api_key"] == "local-secret"
+        assert captured["url"] == "localhost:8000"
+
+
+class TestLocalEndpointURLs:
+    """Test URL normalization for OpenAI-compatible local servers."""
+
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            ("localhost:11434", "http://localhost:11434/v1"),
+            ("http://localhost:8000", "http://localhost:8000/v1"),
+            ("https://api.unlid.ai", "https://api.unlid.ai/v1"),
+            ("https://api.unlid.ai/v1", "https://api.unlid.ai/v1"),
+        ],
+    )
+    def test_preserves_explicit_scheme_and_v1_path(self, url, expected):
+        from zapgpt.main import LocalClient
+
+        assert LocalClient.get_endpoint(None, url) == expected
+
+    def test_extracts_remote_model_pricing(self):
+        from zapgpt.main import LocalClient
+
+        model = SimpleNamespace(
+            pricing={"input": "0.000001", "output": "0.000002"}
+        )
+
+        assert LocalClient._extract_remote_pricing(model) == {
+            "prompt_tokens": "0.000001",
+            "completion_tokens": "0.000002",
+        }
+
+    def test_extracts_namespaced_per_million_pricing(self):
+        from zapgpt.main import LocalClient
+
+        model = SimpleNamespace(
+            model_dump=lambda: {
+                "id": "glm-5.3-flash-uncensored",
+                "unlid": {
+                    "pricing": {
+                        "input_usd_per_m": 0.24,
+                        "output_usd_per_m": 0.96,
+                    }
+                },
+            }
+        )
+
+        assert LocalClient._extract_remote_pricing(model) == {
+            "prompt_tokens": "2.4e-07",
+            "completion_tokens": "9.6e-07",
+        }
+
+    def test_ignores_incomplete_remote_pricing(self):
+        from zapgpt.main import LocalClient
+
+        model = SimpleNamespace(
+            model_dump=lambda: {"unlid": {"pricing": {"input_usd_per_m": 0.24}}}
+        )
+
+        assert LocalClient._extract_remote_pricing(model) is None
+
 
 
 class TestFileProcessing:

@@ -81,6 +81,7 @@ _zapgpt()
         '(-cf --config)'{-cf,--config}'[Show configuration directory]' \
         '(-sp --show-prompt)'{-sp,--show-prompt}'[Show complete prompt]:prompt:->prompt' \
         '-url[Override server URL]:URL:' \
+        '--api-key[Override provider API key]:API key:' \
         '*:query:'
 
     case "$state" in

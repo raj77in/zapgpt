@@ -57,6 +57,7 @@ _zapgpt()
         -cf --config
         -sp --show-prompt
         -url --url
+        --api-key
     "
 
     COMPREPLY=($(compgen -W "$options" -- "$cur"))

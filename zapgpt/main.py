@@ -1168,11 +1168,11 @@ class BaseLLMClient:
         if batch:
             logger.debug("Batch mode enabled, returning raw models data")
             return models
-        rich_table.add_column("ID")
-        rich_table.add_column("Created")
         if not hasattr(models, "data"):
             print("No models available")
             return
+        rich_table.add_column("ID")
+        rich_table.add_column("Created")
         if hasattr(models.data[0], "context_length"):
             rich_table.add_column("Ctx Len")
             rich_table.add_column("Modality")
@@ -1976,15 +1976,72 @@ class GithubClient(BaseLLMClient):
 
 
 class LocalClient(BaseLLMClient):
+    @staticmethod
+    def _extract_remote_pricing(model):
+        """Return OpenAI-compatible model pricing when a server exposes it."""
+        model_data = model.model_dump() if hasattr(model, "model_dump") else {}
+        pricing_candidates = [getattr(model, "pricing", None), model_data.get("pricing")]
+        pricing_candidates.extend(
+            value.get("pricing")
+            for value in model_data.values()
+            if isinstance(value, dict) and "pricing" in value
+        )
+
+        for pricing in pricing_candidates:
+            if hasattr(pricing, "model_dump"):
+                pricing = pricing.model_dump()
+            if not isinstance(pricing, dict):
+                continue
+
+            # Some providers, including Unlid, report USD prices per million
+            # tokens under a namespaced model metadata object.
+            if {"input_usd_per_m", "output_usd_per_m"}.issubset(pricing):
+                try:
+                    return {
+                        "prompt_tokens": str(
+                            float(pricing["input_usd_per_m"]) / 1_000_000
+                        ),
+                        "completion_tokens": str(
+                            float(pricing["output_usd_per_m"]) / 1_000_000
+                        ),
+                    }
+                except (TypeError, ValueError):
+                    continue
+
+            prompt_keys = ("prompt", "prompt_tokens", "input", "input_cost_per_token")
+            completion_keys = (
+                "completion",
+                "completion_tokens",
+                "output",
+                "output_cost_per_token",
+            )
+            prompt_cost = next(
+                (pricing[key] for key in prompt_keys if key in pricing), None
+            )
+            completion_cost = next(
+                (pricing[key] for key in completion_keys if key in pricing), None
+            )
+            if prompt_cost is not None and completion_cost is not None:
+                return {
+                    "prompt_tokens": prompt_cost,
+                    "completion_tokens": completion_cost,
+                }
+        return None
+
     def get_endpoint(self, url="localhost") -> str:
         """
-        Return the GitHub AI inference API endpoint URL.
+        Return the local OpenAI-compatible API base URL.
         Belongs to: LocalClient class.
         Returns:
-            str: The GitHub AI API endpoint URL.
+            str: The local OpenAI-compatible API base URL.
         """
-        logger.debug("Base URL set to : {url}")
-        return f"http://{url}/v1"
+        base_url = url.strip().rstrip("/")
+        if not re.match(r"^https?://", base_url, flags=re.IGNORECASE):
+            base_url = f"http://{base_url}"
+        if not re.search(r"/v1$", base_url, flags=re.IGNORECASE):
+            base_url = f"{base_url}/v1"
+        logger.debug("Base URL set to: %s", base_url)
+        return base_url
 
     def __init__(
         self,
@@ -2029,18 +2086,21 @@ class LocalClient(BaseLLMClient):
         logger.debug("using auto routing with lowest cost model")
         # self.system_prompt = system_prompt
         # logger.debug(f"system prompt {self.system_prompt=}")
-        if api_key:
-            self.client = OpenAI(
-                api_key=self.api_key, base_url=self.get_endpoint(url=url)
-            )
-        else:
-            self.client = OpenAI(base_url=self.get_endpoint(url=url))
+        # The OpenAI SDK requires an API key even when a local server does
+        # not authenticate requests.  A harmless placeholder preserves
+        # keyless Ollama-compatible usage; a supplied key is sent as the
+        # standard ``Authorization: Bearer <key>`` header.
+        self.client = OpenAI(
+            api_key=self.api_key or "not-needed",
+            base_url=self.get_endpoint(url=url),
+        )
         logger.debug(f"File is set to {self.file}")
         if output:
             self.output = output
             logger.debug(f"No output on screen, {self.output=}")
         ## No cost solution
         self.price = {}
+        self.remote_price = {}
         models = self.list_available_models(batch=True)
         for m in models.data:
             # logger.debug(f"{m}")
@@ -2048,6 +2108,17 @@ class LocalClient(BaseLLMClient):
                 "prompt_tokens": 0.0,
                 "completion_tokens": 0.0,
             }
+            if pricing := self._extract_remote_pricing(m):
+                self.remote_price[m.id] = pricing
+
+    def print_model_pricing_table(self, filter=None):
+        """Print pricing supplied by an OpenAI-compatible local server."""
+        if not self.remote_price:
+            output.info(
+                "This server did not include per-model pricing in its model list."
+            )
+            return
+        super().print_model_pricing_table(self.remote_price, filter=filter)
 
 
 class OmniRouteClient(LocalClient):
@@ -2066,7 +2137,7 @@ class OmniRouteClient(LocalClient):
 
     def get_endpoint(self, url: str = None) -> str:
         """Return OmniRoute's OpenAI-compatible API base URL."""
-        return f"http://{url or self.DEFAULT_URL}/v1"
+        return super().get_endpoint(url or self.DEFAULT_URL)
 
 
 def get_prompt(filename):
@@ -2120,6 +2191,8 @@ def query_llm(
     quiet: bool = True,
     max_tokens: Optional[int] = None,
     no_default: bool = False,
+    api_key: Optional[str] = None,
+    url: Optional[str] = None,
 ) -> str:
     """
     Programmatic API to query LLM providers from Python scripts.
@@ -2136,6 +2209,10 @@ def query_llm(
         max_tokens (int): Maximum response tokens
         quiet (bool): Suppress all output except response
         no_default (bool): Do not prepend the default `common_base` prompt
+        api_key (str, optional): API key to use instead of the provider's
+            environment variable. Useful for authenticated local endpoints.
+        url (str, optional): Server URL for providers that support a custom
+            endpoint, such as `local` and `omniroute`.
 
     Returns:
         str: The LLM response text
@@ -2166,8 +2243,7 @@ def query_llm(
 
     # Check API key
     required_env_var = provider_env_vars.get(provider)
-    api_key = None
-    if required_env_var:
+    if api_key is None and required_env_var:
         api_key = os.getenv(required_env_var)
         if not api_key and provider not in {"local", "omniroute"}:
             raise OSError(f"Missing required environment variable: {required_env_var}")
@@ -2204,23 +2280,18 @@ def query_llm(
 
     # Create client
     client_class = provider_map[provider]
+    client_kwargs = {
+        "model": final_model,
+        "api_key": api_key,
+        "system_prompt": final_system_prompt,
+        "temperature": temperature,
+        "images": image_paths or None,
+    }
     if max_tokens:
-        llm_client = client_class(
-            model=final_model,
-            api_key=api_key,
-            system_prompt=final_system_prompt,
-            temperature=temperature,
-            images=image_paths or None,
-            max_tokens=max_tokens,
-        )
-    else:
-        llm_client = client_class(
-            model=final_model,
-            api_key=api_key,
-            system_prompt=final_system_prompt,
-            temperature=temperature,
-            images=image_paths or None,
-        )
+        client_kwargs["max_tokens"] = max_tokens
+    if url is not None:
+        client_kwargs["url"] = url
+    llm_client = client_class(**client_kwargs)
 
     # Send request and return response
     try:
@@ -2471,7 +2542,13 @@ def main():
         "--url",
         type=str,
         default=None,
-        help="Override the server URL (local: localhost:11434; omniroute: 127.0.0.1:20128).",
+        help="Override the server URL (for example: localhost:11434 or https://api.example.com/v1).",
+    )
+    parser.add_argument(
+        "--api-key",
+        type=str,
+        default=None,
+        help="API key to use instead of the provider's environment variable.",
     )
 
     args = parser.parse_args()
@@ -2617,8 +2694,8 @@ Go to repo to get the bash and zsh completion files.
 
     # Get the correct API key for the selected provider
     required_env_var = provider_env_vars.get(provider)
-    api_key = None
-    if required_env_var:
+    api_key = args.api_key
+    if api_key is None and required_env_var:
         api_key = os.getenv(required_env_var)
         if not api_key and provider not in {"local", "omniroute"}:
             logger.error(f"Missing required environment variable: {required_env_var}")
